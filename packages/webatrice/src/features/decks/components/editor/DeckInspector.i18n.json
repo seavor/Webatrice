@@ -1,0 +1,18 @@
+{
+  "DeckInspector": {
+    "title": "Selected card",
+    "empty": "Pick a card in the deck or in the search to see it here.",
+    "noImage": "No image available",
+    "price": "${price}",
+    "cardDetails": "Card details",
+    "mainDeck": "Main deck",
+    "sideboard": "Sideboard",
+    "decreaseMain": "Remove one {card} from the main deck",
+    "increaseMain": "Add one {card} to the main deck",
+    "decreaseSide": "Remove one {card} from the sideboard",
+    "increaseSide": "Add one {card} to the sideboard",
+    "changePrinting": "Change printing",
+    "remove": "Remove",
+    "removeCommander": "Remove commander"
+  }
+}

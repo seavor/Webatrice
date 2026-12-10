@@ -1,0 +1,21 @@
+{
+  "GameCard": {
+    "untitled": "Game #{id}, no description",
+    "hostedBy": "Hosted by",
+    "moreFormats": "+{count}",
+    "players": "{taken} / {max} players",
+    "spectators": {
+      "notAllowed": "Spectators not allowed"
+    },
+    "blocked": {
+      "started": "This game has started",
+      "full": "Every seat is taken"
+    },
+    "join": "Join",
+    "spectate": "Spectate",
+    "joinLabel": "Join {name}",
+    "joinPasswordLabel": "Join {name} (asks for the password)",
+    "joinBlockedLabel": "Join {name}: {reason}",
+    "spectateLabel": "Spectate {name}"
+  }
+}

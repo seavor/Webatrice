@@ -1,0 +1,10 @@
+{
+  "DeckStorageSidebar": {
+    "folders": "Private decks",
+    "allDecks": "All decks",
+    "sharing": "Shared decks",
+    "publicDecks": "Public decks",
+    "expand": "Expand {name}",
+    "collapse": "Collapse {name}"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "HomeHero": {
+    "online": "{count, plural, other {# online}}",
+    "games": "{count, plural, one {# game} other {# games}}",
+    "welcome": "Welcome back, {name}",
+    "play": "Go to <room>{room}</room>",
+    "createGame": "Create game"
+  }
+}

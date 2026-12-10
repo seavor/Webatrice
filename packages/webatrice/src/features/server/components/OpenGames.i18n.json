@@ -1,0 +1,7 @@
+{
+  "OpenGames": {
+    "title": "Open games in <room>{room}</room>",
+    "empty": "No open seats in {room} right now. Create a game and players can join you.",
+    "createGame": "Create game"
+  }
+}

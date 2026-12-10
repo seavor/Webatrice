@@ -49,6 +49,75 @@ describe('cardMovedBetweenZones', () => {
     expect(result.games[1].players[1].zones['table'].cardCount).toBe(1);
   });
 
+  it('refuses a move that would overwrite a card already in the target zone', () => {
+    const mine = makeCard({ id: 5, name: 'Mine' });
+    const theirs = makeCard({ id: 5, name: 'Theirs' });
+    const state = makeState({
+      games: {
+        1: makeGameEntry({
+          players: {
+            1: makePlayerEntry({ zones: { table: makeZoneEntry({ name: 'table', cards: [mine], cardCount: 1 }) } }),
+            2: makePlayerEntry({ zones: { table: makeZoneEntry({ name: 'table', cards: [theirs], cardCount: 1 }) } }),
+          },
+        }),
+      },
+    });
+
+    const result = gamesReducer(state, Actions.cardMovedBetweenZones({
+      gameId: 1,
+      fromPlayerId: 1, fromZone: 'table', fromCardId: 5,
+      toPlayerId: 2, toZone: 'table', card: mine,
+    }));
+
+    expect(result).toEqual(state);
+  });
+
+  it('still moves a card to a new spot in its own zone', () => {
+    const card = makeCard({ id: 5, x: 0 });
+    const state = makeState({
+      games: {
+        1: makeGameEntry({
+          players: {
+            1: makePlayerEntry({ zones: { table: makeZoneEntry({ name: 'table', cards: [card], cardCount: 1 }) } }),
+          },
+        }),
+      },
+    });
+
+    const result = gamesReducer(state, Actions.cardMovedBetweenZones({
+      gameId: 1,
+      fromPlayerId: 1, fromZone: 'table', fromCardId: 5,
+      toPlayerId: 1, toZone: 'table', card: makeCard({ id: 5, x: 6 }),
+    }));
+
+    const zone = result.games[1].players[1].zones['table'];
+    expect(zone.order).toEqual([5]);
+    expect(zone.byId[5].x).toBe(6);
+    expect(zone.cardCount).toBe(1);
+  });
+
+  it('refuses to push an id already in the target order even when its card entry is missing', () => {
+    const card = makeCard({ id: 5 });
+    const state = makeState({
+      games: {
+        1: makeGameEntry({
+          players: {
+            1: makePlayerEntry({
+              zones: {
+                hand: makeZoneEntry({ name: 'hand', cards: [card], cardCount: 1 }),
+                grave: makeZoneEntry({ name: 'grave', order: [5], byId: {}, cardCount: 1 }),
+              },
+            }),
+          },
+        }),
+      },
+    });
+    const result = gamesReducer(state, Actions.cardMovedBetweenZones({
+      gameId: 1, fromPlayerId: 1, fromZone: 'hand', fromCardId: 5, toPlayerId: 1, toZone: 'grave', card,
+    }));
+    expect(result).toBe(state);
+  });
+
   it('hidden-zone path: fromCardId = -1 decrements cardCount without touching byId/order', () => {
     const state = makeState({
       games: {
@@ -776,8 +845,6 @@ describe('zoneCardCountAdjusted', () => {
 
 describe('playerPropertiesUpdated', () => {
   it('ping-only update routes to state.pings and leaves the player graph untouched by reference', () => {
-    // A ping-only Event_PlayerPropertiesChanged must land in state.pings and
-    // leave player/players refs identical — see GamesState.pings.
     const existing = makePlayerProperties({
       playerId: 1,
       deckHash: 'abc123',
@@ -801,8 +868,6 @@ describe('playerPropertiesUpdated', () => {
   });
 
   it('sparse merge: a mixed payload merges set fields, preserves the rest, and still updates pings', () => {
-    // mergeSetFields uses isFieldSet tracking bits to leave the deck hash
-    // and sideboard lock untouched when the wire payload doesn't carry them.
     const existing = makePlayerProperties({
       playerId: 1,
       deckHash: 'abc123',

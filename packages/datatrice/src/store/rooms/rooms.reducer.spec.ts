@@ -1,14 +1,15 @@
-﻿import { create } from '@bufbuild/protobuf';
+import { WebsocketTypes } from '@cockatrice/sockatrice/types';
+import { create, fromBinary, isFieldSet, toBinary } from '@bufbuild/protobuf';
 import { configureStore, PayloadAction } from '@reduxjs/toolkit';
 import { App } from '../../types';
-import { ServerInfo_Game, ServerInfo_GameTypeSchema, ServerInfo_RoomSchema } from '@cockatrice/sockatrice/generated';
+import { ServerInfo_Game, ServerInfo_GameSchema, ServerInfo_GameTypeSchema, ServerInfo_RoomSchema } from '@cockatrice/sockatrice/generated';
 import { roomsReducer } from './rooms.reducer';
 import { Actions } from './rooms.actions';
 import { Actions as GameActions } from '../games/game.actions';
 import { listenerMiddleware } from '../listenerMiddleware';
 import { MAX_ROOM_MESSAGES } from './rooms.types';
 import { RoomsState } from './rooms.interfaces';
-import { DEFAULT_GAME_FILTERS } from './gameFilters';
+import { DEFAULT_GAME_FILTERS, gameMatchesFilters } from './gameFilters';
 import { makeGame, makeMessage, makeRoom, makeRoomsState, makeUser } from '../../testing/fixtures/rooms';
 import { registerRoomsListeners } from './rooms.listeners';
 
@@ -27,7 +28,6 @@ function dispatchThroughStore<P>(
   store.dispatch(action);
   return store.getState().rooms;
 }
-
 
 describe('Initialisation', () => {
   it('returns initialState when called with undefined state', () => {
@@ -50,7 +50,6 @@ describe('Initialisation', () => {
   });
 });
 
-
 describe('UPDATE_ROOMS', () => {
   it('creates RoomEntry with empty normalized games/users for new room', () => {
     const state = makeRoomsState({ rooms: {} });
@@ -69,6 +68,33 @@ describe('UPDATE_ROOMS', () => {
     const result = dispatchThroughStore(state, Actions.updateRooms({ rooms }));
     expect(result.rooms[1].order).toBe(0);
     expect(result.rooms[2].order).toBe(1);
+  });
+
+  it('preserves room order through decoded sparse updates and joining', () => {
+    const rooms = [1, 2, 3].map((roomId) => makeRoom({ roomId }).info);
+    const listed = dispatchThroughStore(makeRoomsState({ rooms: {} }), Actions.updateRooms({ rooms }));
+    const sparse = fromBinary(ServerInfo_RoomSchema, toBinary(ServerInfo_RoomSchema, create(ServerInfo_RoomSchema, {
+      roomId: 3, playerCount: 42, gameCount: 2,
+    })));
+    expect(sparse.name).toBe('');
+    expect(isFieldSet(sparse, ServerInfo_RoomSchema.field.name)).toBe(false);
+
+    const updated = dispatchThroughStore(listed, Actions.updateRooms({ rooms: [sparse] }));
+    expect.soft([1, 2, 3].map((id) => updated.rooms[id].order)).toEqual([0, 1, 2]);
+    expect(updated.rooms[3].info.playerCount).toBe(42);
+    expect(updated.rooms[3].info.gameCount).toBe(2);
+
+    const joined = roomsReducer(updated, Actions.joinRoom({ roomInfo: rooms[1] }));
+    expect([1, 2, 3].map((id) => joined.rooms[id].order)).toEqual([0, 1, 2]);
+  });
+
+  it('accepts a new full-list order when the room name is explicitly empty', () => {
+    const rooms = [1, 2, 3].map((roomId) => makeRoom({ roomId, name: '' }).info);
+    const listed = dispatchThroughStore(makeRoomsState({ rooms: {} }), Actions.updateRooms({ rooms }));
+    const reordered = rooms.toReversed().map((room) => fromBinary(ServerInfo_RoomSchema, toBinary(ServerInfo_RoomSchema, room)));
+    expect(isFieldSet(reordered[0], ServerInfo_RoomSchema.field.name)).toBe(true);
+    const updated = dispatchThroughStore(listed, Actions.updateRooms({ rooms: reordered }));
+    expect([3, 2, 1].map((id) => updated.rooms[id].order)).toEqual([0, 1, 2]);
   });
 
   it('preserves existing normalized games/users when merging into existing room', () => {
@@ -99,8 +125,6 @@ describe('UPDATE_ROOMS', () => {
   });
 
   it('no-op re-broadcast leaves the room entry untouched by reference', () => {
-    // Steady-state Event_ListRooms re-broadcasts must not flip room refs — see
-    // datatrice-store.instructions.md § UPDATE_ROOMS.
     const state = makeRoomsState({ rooms: {} });
     const room = makeRoom({ roomId: 1, name: 'Main Hall' }).info;
     const first = dispatchThroughStore(state, Actions.updateRooms({ rooms: [room] }));
@@ -157,7 +181,6 @@ describe('UPDATE_ROOMS', () => {
   });
 });
 
-
 describe('JOIN_ROOM', () => {
   it('normalizes raw room into keyed games/users maps and marks joined', () => {
     const state = makeRoomsState({ rooms: {}, joinedRoomIds: {} });
@@ -176,7 +199,6 @@ describe('JOIN_ROOM', () => {
   });
 });
 
-
 describe('LEAVE_ROOM', () => {
   it('removes joinedRoomIds entry and messages for roomId', () => {
     const state = makeRoomsState({
@@ -188,7 +210,6 @@ describe('LEAVE_ROOM', () => {
     expect(result.messages[1]).toBeUndefined();
   });
 });
-
 
 describe('ADD_MESSAGE', () => {
   it('appends message preserving the timeReceived from the event handler', () => {
@@ -220,9 +241,6 @@ describe('ADD_MESSAGE', () => {
   });
 
   it('keeps each surviving message\'s id across the cap trim (chat rows key on id)', () => {
-    // Chat rows key on message.id, not the array index. When the head is
-    // trimmed at the cap, every survivor must keep the id it was stored with —
-    // otherwise the keys shift and React remounts the whole scrollback.
     const seeded = Array.from({ length: MAX_ROOM_MESSAGES }, (_, i) =>
       makeMessage({ message: `msg-${i}`, id: i })
     );
@@ -267,8 +285,49 @@ describe('ADD_MESSAGE', () => {
   });
 });
 
+describe('ROOM_SAY_FAILED', () => {
+  it('appends a sender-less chatFlood notice without the unsent text', () => {
+    const state = makeRoomsState({ messages: { 1: [makeMessage({ message: 'earlier', id: 1 })] } });
+    const result = roomsReducer(state, Actions.roomSayFailed({ roomId: 1, message: 'too fast', responseCode: 18, timeReceived: 99 }));
+    const notice = result.messages[1][1];
+    expect(notice).toMatchObject({ name: '', message: '', notice: 'chatFlood', timeReceived: 99 });
+    expect(notice.id).toBeTypeOf('number');
+  });
+
+  it('appends a notSent notice with the reason when the server never answered', () => {
+    const result = roomsReducer(makeRoomsState(), Actions.roomSayFailed({
+      roomId: 1, message: 'hello', responseCode: 4, failure: WebsocketTypes.CommandFailure.Disconnected, timeReceived: 1,
+    }));
+    expect(result.messages[1][0]).toMatchObject({ notice: 'notSent', failure: WebsocketTypes.CommandFailure.Disconnected });
+  });
+});
 
 describe('UPDATE_GAMES', () => {
+  it('preserves all formats and filter membership through decoded start and restart updates', () => {
+    const game = makeGame({ gameId: 1, gameTypes: [4, 5], gameType: 'Stale', maxPlayers: 4 });
+    const room = makeRoom({ roomId: 1, games: { 1: game }, gametypeMap: { 4: 'Modern', 5: 'Legacy' } });
+    let state = makeRoomsState({ rooms: { 1: room } });
+    const context = { isOwnUserRegistered: true, isUserBuddy: () => false, isUserIgnored: () => false, nowSeconds: 0 };
+
+    for (const started of [true, false]) {
+      const sparse = fromBinary(ServerInfo_GameSchema, toBinary(ServerInfo_GameSchema, create(ServerInfo_GameSchema, {
+        gameId: 1, roomId: 1, started,
+      })));
+      expect(sparse.gameTypes).toEqual([]);
+      expect(isFieldSet(sparse, ServerInfo_GameSchema.field.started)).toBe(true);
+      state = dispatchThroughStore(state, Actions.updateGames({ roomId: 1, games: [sparse] }));
+      const updated = state.rooms[1].games[1];
+      expect(updated.info.started).toBe(started);
+      expect.soft(updated.info.gameTypes).toEqual([4, 5]);
+      expect.soft(updated.gameType).toBe('Modern');
+      for (const id of [4, 5]) {
+        expect.soft(gameMatchesFilters(updated, { ...DEFAULT_GAME_FILTERS, gameTypeFilter: [id] }, context)).toBe(true);
+      }
+    }
+    expect(game.info.started).toBe(false);
+    expect(game.info.gameTypes).toEqual([4, 5]);
+  });
+
   it('removes closed games from the keyed games map', () => {
     const room = makeRoom({ roomId: 1, games: { 1: makeGame({ gameId: 1 }) } });
     const state = makeRoomsState({ rooms: { 1: room } });
@@ -285,7 +344,7 @@ describe('UPDATE_GAMES', () => {
     const state = makeRoomsState({ rooms: { 1: room } });
     const result = dispatchThroughStore(state, Actions.updateGames({
       roomId: 1,
-      games: [{ gameId: 1, description: 'new' } as ServerInfo_Game],
+      games: [create(ServerInfo_GameSchema, { gameId: 1, description: 'new' })],
     }));
     expect(result.rooms[1].games[1].info.description).toBe('new');
   });
@@ -307,7 +366,7 @@ describe('UPDATE_GAMES', () => {
     const state = makeRoomsState({ rooms: { 1: room } });
     const result = dispatchThroughStore(state, Actions.updateGames({
       roomId: 1,
-      games: [{ gameId: 2, description: 'new' } as ServerInfo_Game],
+      games: [create(ServerInfo_GameSchema, { gameId: 2, description: 'new' })],
     }));
     expect(result.rooms[1].games[1].info.description).toBe('untouched');
     expect(result.rooms[1].games[2].info.description).toBe('new');
@@ -339,12 +398,13 @@ describe('UPDATE_GAMES', () => {
     const state = makeRoomsState({ rooms: { 1: room } });
     const result = dispatchThroughStore(state, Actions.updateGames({
       roomId: 1,
-      games: [{ gameId: 1, gameTypes: [4] } as ServerInfo_Game],
+      games: [fromBinary(ServerInfo_GameSchema, toBinary(ServerInfo_GameSchema, create(ServerInfo_GameSchema, {
+        gameId: 1, gameTypes: [4],
+      })))],
     }));
     expect(result.rooms[1].games[1].gameType).toBe('Modern');
   });
 });
-
 
 describe('USER_JOINED', () => {
   it('inserts user into the keyed users map', () => {
@@ -370,7 +430,6 @@ describe('USER_LEFT', () => {
   });
 });
 
-
 describe('SORT_GAMES', () => {
   it('updates sortGamesBy on state (sorting itself is now derived in selectors)', () => {
     const state = makeRoomsState({ rooms: {} });
@@ -382,7 +441,6 @@ describe('SORT_GAMES', () => {
     expect(result.sortGamesBy).toEqual({ field: App.GameSortField.START_TIME, order: App.SortDirection.ASC });
   });
 });
-
 
 describe('REMOVE_MESSAGES', () => {
   it('removes messages starting with "name:" up to amount, in reverse scan order', () => {
@@ -425,8 +483,6 @@ describe('REMOVE_MESSAGES', () => {
   });
 });
 
-
-
 describe('JOINED_GAME', () => {
   it('sets joinedGameIds[roomId][gameId] = true', () => {
     const state = makeRoomsState({ joinedGameIds: {} });
@@ -441,7 +497,6 @@ describe('JOINED_GAME', () => {
     expect(result.joinedGameIds[1][5]).toBe(true);
   });
 });
-
 
 describe('SELECT_GAME', () => {
   it('records the selected gameId for the room', () => {
@@ -462,7 +517,6 @@ describe('SELECT_GAME', () => {
     expect(result.selectedGameIds[2]).toBe(11);
   });
 });
-
 
 describe('UPDATE_GAMES \u2014 selection lifecycle', () => {
   it('clears selectedGameIds[roomId] when the selected game is closed', () => {
@@ -486,7 +540,6 @@ describe('UPDATE_GAMES \u2014 selection lifecycle', () => {
   });
 });
 
-
 describe('LEAVE_ROOM \u2014 selection and filters', () => {
   it('clears selectedGameIds and gameFilters for the leaving room', () => {
     const state = makeRoomsState({
@@ -499,7 +552,6 @@ describe('LEAVE_ROOM \u2014 selection and filters', () => {
     expect(result.gameFilters[1]).toBeUndefined();
   });
 });
-
 
 describe('JoinGame error state', () => {
   it('SET_JOIN_GAME_PENDING toggles joinGamePending', () => {
@@ -521,6 +573,24 @@ describe('JoinGame error state', () => {
     expect(result.joinGameError).toBeNull();
   });
 
+  it('JOIN_ROOM_FAILED records the room, response code and transport reason', () => {
+    const result = roomsReducer(makeRoomsState(), Actions.joinRoomFailed({
+      roomId: 3, responseCode: 6, failure: WebsocketTypes.CommandFailure.Timeout, userInitiated: true,
+    }));
+    expect(result.joinRoomError).toEqual({ roomId: 3, responseCode: 6, failure: WebsocketTypes.CommandFailure.Timeout });
+  });
+
+  it('JOIN_ROOM_FAILED leaves a failed autojoin silent, as desktop does', () => {
+    const result = roomsReducer(makeRoomsState(), Actions.joinRoomFailed({ roomId: 3, responseCode: 6, userInitiated: false }));
+    expect(result.joinRoomError).toBeNull();
+  });
+
+  it('CLEAR_JOIN_ROOM_ERROR nulls the error', () => {
+    const state = makeRoomsState({ joinRoomError: { roomId: 3, responseCode: 6 } });
+    const result = roomsReducer(state, Actions.clearJoinRoomError());
+    expect(result.joinRoomError).toBeNull();
+  });
+
   it('CLEAR_STORE resets joinGame error state', () => {
     const state = makeRoomsState({
       joinGamePending: true,
@@ -531,7 +601,6 @@ describe('JoinGame error state', () => {
     expect(result.joinGameError).toBeNull();
   });
 });
-
 
 describe('SET_GAME_FILTERS / CLEAR_GAME_FILTERS', () => {
   it('SET_GAME_FILTERS stores filter state for the room', () => {
@@ -549,7 +618,6 @@ describe('SET_GAME_FILTERS / CLEAR_GAME_FILTERS', () => {
     expect(result.gameFilters[1]).toEqual(DEFAULT_GAME_FILTERS);
   });
 });
-
 
 describe('Cross-slice cleanup on game removal', () => {
   it('GAME_LEFT strips the gameId from joinedGameIds across rooms', () => {
@@ -593,7 +661,6 @@ describe('Cross-slice cleanup on game removal', () => {
   });
 });
 
-
 describe('malformed input', () => {
   it('reducer with an unrecognized action type → identical state reference', () => {
     const state = makeRoomsState();
@@ -629,4 +696,25 @@ describe('malformed input', () => {
     const result = roomsReducer(state, Actions.joinedGame({ roomId: 5, gameId: 11 }));
     expect(result.joinedGameIds[5]?.[11]).toBe(true);
   });
+});
+
+it.each(['Alice', ''])('stores room chat from %s when no server slice is installed', (name) => {
+  const message = makeMessage({ name, message: 'hello', timeReceived: 123 });
+  const result = dispatchThroughStore(makeRoomsState(), Actions.roomSayReceived({ roomId: 7, message }));
+  expect(result.messages[7]).toEqual([{ ...message, message: name ? 'Alice: hello' : 'hello', id: expect.any(Number) }]);
+});
+
+it.each([false, true])('filters a named room sender when ignored: %s', (ignored) => {
+  const message = makeMessage({ name: 'Alice', message: 'hello', timeReceived: 123 });
+  const store = configureStore({
+    reducer: {
+      rooms: roomsReducer,
+      server: () => ({ ignoreList: ignored ? { Alice: makeUser({ name: 'Alice' }) } : {} }),
+    },
+    middleware: (getDefault) => getDefault().prepend(listenerMiddleware.middleware),
+  });
+  store.dispatch(Actions.roomSayReceived({ roomId: 7, message }));
+  expect(store.getState().rooms.messages[7]).toEqual(ignored ? undefined : [
+    { ...message, message: 'Alice: hello', id: expect.any(Number) },
+  ]);
 });

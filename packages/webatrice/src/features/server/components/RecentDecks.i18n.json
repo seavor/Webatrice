@@ -1,0 +1,10 @@
+{
+  "RecentDecks": {
+    "title": "Decks",
+    "newDeck": "New deck",
+    "empty": "Coming from desktop Cockatrice? Bring your decks, replays and custom sets over in one go, or start a new deck.",
+    "emptySaved": "{count, plural, one {You have # deck saved on this server.} other {You have # decks saved on this server.}} Open one and it shows up here.",
+    "openDecks": "Open your decks",
+    "importDeck": "Import from Cockatrice"
+  }
+}
